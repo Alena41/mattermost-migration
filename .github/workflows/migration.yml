@@ -77,13 +77,26 @@ jobs:
           
           docker run --rm --network=mattermost_network \
             mattermost/mattermost-pgloader:latest pgloader \
-            --with "include drop, schema public" \
+            --with "include drop" \
             "mysql://root:${MYSQL_ROOT_PASSWORD}@mattermost-mysql/mattermost" \
             "postgresql://mmuser:${POSTGRES_PASSWORD}@mattermost-postgres/mattermost" \
             > pgloader_out.log 2>&1 || { echo "❌ pgloader failed. Last log lines:"; tail -n 60 pgloader_out.log; exit 1; }
           
           tail -n 15 pgloader_out.log
           echo "✅ pgloader finished"
+
+      # НОВЫЙ ШАГ: перемещение таблиц и последовательностей в public
+      - name: Move tables to public schema
+        if: steps.check_status.outputs.already_migrated == 'false'
+        shell: bash
+        run: |
+          echo "📦 Moving tables from 'mattermost' schema to 'public'..."
+          docker exec mattermost-postgres psql -U mmuser -d mattermost -c "DO \$\$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'mattermost' LOOP EXECUTE 'ALTER TABLE mattermost.' || quote_ident(r.tablename) || ' SET SCHEMA public'; END LOOP; END \$\$;"
+          
+          echo "🔢 Moving sequences..."
+          docker exec mattermost-postgres psql -U mmuser -d mattermost -c "DO \$\$ DECLARE r RECORD; BEGIN FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'mattermost' LOOP EXECUTE 'ALTER SEQUENCE mattermost.' || quote_ident(r.sequencename) || ' SET SCHEMA public'; END LOOP; END \$\$;"
+          
+          echo "✅ Tables and sequences moved to public."
 
       - name: Mark Migration as Completed
         if: steps.check_status.outputs.already_migrated == 'false'
