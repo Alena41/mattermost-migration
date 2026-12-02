@@ -69,9 +69,6 @@ jobs:
         shell: bash
         run: docker compose -f "$COMPOSE_FILE" up -d --wait db-postgres
 
-      # --- ИСПРАВЛЕННЫЙ ШАГ PGLOADER ---
-      # Убраны --before и внешние SQL-файлы.
-      # Идемпотентность обеспечивается флагом --with "include drop", как требует задание.
       - name: Run pgloader (With Schema Drop for Idempotency)
         if: steps.check_status.outputs.already_migrated == 'false'
         shell: bash
@@ -80,7 +77,7 @@ jobs:
           
           docker run --rm --network=mattermost_network \
             mattermost/mattermost-pgloader:latest pgloader \
-            --with "include drop" \
+            --with "include drop, schema public" \
             "mysql://root:${MYSQL_ROOT_PASSWORD}@mattermost-mysql/mattermost" \
             "postgresql://mmuser:${POSTGRES_PASSWORD}@mattermost-postgres/mattermost" \
             > pgloader_out.log 2>&1 || { echo "❌ pgloader failed. Last log lines:"; tail -n 60 pgloader_out.log; exit 1; }
@@ -114,7 +111,7 @@ jobs:
             exit 1
           fi
           echo
-          POSTS=$(docker exec mattermost-postgres psql -U mmuser -d mattermost -tAc "select count(*) from posts")
+          POSTS=$(docker exec mattermost-postgres psql -U mmuser -d mattermost -tAc "SELECT count(*) FROM public.Posts;")
           echo "📨 Posts in PostgreSQL: $POSTS"
           [ "$POSTS" -gt 0 ] || { echo "❌ No posts found - data lost!"; exit 1; }
           docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
