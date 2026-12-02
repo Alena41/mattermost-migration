@@ -16,8 +16,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
       - name: Check Migration Status
         id: check_status
+        shell: bash
         run: |
           echo "FLAG_FILE=$HOME/.mattermost_migration_completed" >> "$GITHUB_ENV"
           if [ -f "$HOME/.mattermost_migration_completed" ]; then
@@ -27,8 +29,10 @@ jobs:
             echo "⚠️ Migration required."
             echo "already_migrated=false" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Backup Legacy MySQL
         if: steps.check_status.outputs.already_migrated == 'false'
+        shell: bash
         run: |
           mkdir -p "$HOME/mattermost_backups"
           BACKUP="$HOME/mattermost_backups/mattermost_mysql_backup_${{ github.run_id }}.sql"
@@ -40,14 +44,20 @@ jobs:
             echo "❌ Legacy MySQL container is not running!"
             exit 1
           fi
+
       - name: Stop legacy Mattermost app (freeze writes)
         if: steps.check_status.outputs.already_migrated == 'false'
+        shell: bash
         run: docker stop mattermost || true
+
       - name: Start Target PostgreSQL
         if: steps.check_status.outputs.already_migrated == 'false'
+        shell: bash
         run: docker compose -f "$COMPOSE_FILE" up -d --wait db-postgres
+
       - name: Run pgloader (With Schema Drop for Idempotency)
         if: steps.check_status.outputs.already_migrated == 'false'
+        shell: bash
         run: |
           echo "🔄 Migrating MySQL -> PostgreSQL..."
           docker run --rm --network=mattermost_network \
@@ -61,14 +71,20 @@ jobs:
             > pgloader_out.log 2>&1 || { echo "❌ pgloader failed. Last log lines:"; tail -n 60 pgloader_out.log; exit 1; }
           tail -n 15 pgloader_out.log
           echo "✅ pgloader finished"
+
       - name: Mark Migration as Completed
         if: steps.check_status.outputs.already_migrated == 'false'
+        shell: bash
         run: touch "$FLAG_FILE"
+
       - name: Deploy Upgraded Stack
+        shell: bash
         run: |
           echo "🚀 Launching upgraded Mattermost stack..."
           docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+
       - name: Run Health Checks & Verify Data
+        shell: bash
         run: |
           echo "🧪 Waiting for Mattermost API..."
           ok=0
