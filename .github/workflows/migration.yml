@@ -12,8 +12,8 @@ jobs:
   migrate-and-deploy:
     runs-on: self-hosted
     env:
-      MYSQL_ROOT_PASSWORD: ${{ secrets.DB_MYSQL_ROOT_PASSWORD }}
-      POSTGRES_PASSWORD: ${{ secrets.DB_POSTGRES_PASSWORD }}
+      MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD }}
+      POSTGRES_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -51,8 +51,8 @@ jobs:
           mkdir -p "$HOME/mattermost_backups"
           BACKUP="$HOME/mattermost_backups/mattermost_mysql_backup_${{ github.run_id }}.sql"
           if docker ps --format '{{.Names}}' | grep -qx "mattermost-mysql"; then
-            docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mattermost-mysql \
-              mysqldump -u root --single-transaction mattermost > "$BACKUP"
+            docker exec mattermost-mysql \
+              mysqldump -u root -p"${{ secrets.MYSQL_ROOT_PASSWORD }}" --single-transaction mattermost > "$BACKUP"
             echo "✅ Backup saved: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
           else
             echo "❌ Legacy MySQL container is not running!"
