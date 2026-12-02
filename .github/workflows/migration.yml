@@ -90,10 +90,10 @@ jobs:
         shell: bash
         run: |
           echo "📦 Moving tables from 'mattermost' schema to 'public'..."
-          docker exec mattermost-postgres psql -U mmuser -d mattermost -c "DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'mattermost' LOOP EXECUTE 'ALTER TABLE mattermost.' || quote_ident(r.tablename) || ' SET SCHEMA public'; END LOOP; END $$;"
+          docker exec mattermost-postgres psql -U mmuser -d mattermost -c "DO \$migrate\$ DECLARE r RECORD; BEGIN FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'mattermost' LOOP EXECUTE 'ALTER TABLE mattermost.' || quote_ident(r.tablename) || ' SET SCHEMA public'; END LOOP; END \$migrate\$;"
           
           echo "🔢 Moving sequences..."
-          docker exec mattermost-postgres psql -U mmuser -d mattermost -c "DO $$ DECLARE r RECORD; BEGIN FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'mattermost' LOOP EXECUTE 'ALTER SEQUENCE mattermost.' || quote_ident(r.sequencename) || ' SET SCHEMA public'; END LOOP; END $$;"
+          docker exec mattermost-postgres psql -U mmuser -d mattermost -c "DO \$migrate\$ DECLARE r RECORD; BEGIN FOR r IN SELECT sequencename FROM pg_sequences WHERE schemaname = 'mattermost' LOOP EXECUTE 'ALTER SEQUENCE mattermost.' || quote_ident(r.sequencename) || ' SET SCHEMA public'; END LOOP; END \$migrate\$;"
           
           echo "✅ Tables and sequences moved to public."
 
