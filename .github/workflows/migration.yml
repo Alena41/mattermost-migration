@@ -1,0 +1,89 @@
+name: Idempotent Mattermost Migration & Upgrade
+
+on:
+  push:
+    branches: ["migration"]
+  workflow_dispatch:
+env:
+  COMPOSE_FILE: docker-compose.prod.yml
+
+jobs:
+  migrate-and-deploy:
+    runs-on: self-hosted
+    env:
+      MYSQL_ROOT_PASSWORD: ${{ secrets.DB_MYSQL_ROOT_PASSWORD }}
+      POSTGRES_PASSWORD: ${{ secrets.DB_POSTGRES_PASSWORD }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Check Migration Status
+        id: check_status
+        run: |
+          echo "FLAG_FILE=$HOME/.mattermost_migration_completed" >> "$GITHUB_ENV"
+          if [ -f "$HOME/.mattermost_migration_completed" ]; then
+            echo "✅ Already migrated. Skipping backup and data transfer."
+            echo "already_migrated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "⚠️ Migration required."
+            echo "already_migrated=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Backup Legacy MySQL
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          mkdir -p "$HOME/mattermost_backups"
+          BACKUP="$HOME/mattermost_backups/mattermost_mysql_backup_${{ github.run_id }}.sql"
+          if docker ps --format '{{.Names}}' | grep -qx "mattermost-mysql"; then
+            docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mattermost-mysql \
+              mysqldump -u root --single-transaction mattermost > "$BACKUP"
+            echo "✅ Backup saved: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
+          else
+            echo "❌ Legacy MySQL container is not running!"
+            exit 1
+          fi
+      - name: Stop legacy Mattermost app (freeze writes)
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: docker stop mattermost || true
+      - name: Start Target PostgreSQL
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: docker compose -f "$COMPOSE_FILE" up -d --wait db-postgres
+      - name: Run pgloader (With Schema Drop for Idempotency)
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: |
+          echo "🔄 Migrating MySQL -> PostgreSQL..."
+          docker run --rm --network=mattermost_network \
+            -v "$GITHUB_WORKSPACE/pgloader:/sql:ro" \
+            mattermost/mattermost-pgloader:latest pgloader \
+            --with "include drop" \
+            --before /sql/before.sql \
+            --after /sql/after.sql \
+            "mysql://root:${MYSQL_ROOT_PASSWORD}@mattermost-mysql/mattermost" \
+            "postgresql://mmuser:${POSTGRES_PASSWORD}@mattermost-postgres/mattermost" \
+            > pgloader_out.log 2>&1 || { echo "❌ pgloader failed. Last log lines:"; tail -n 60 pgloader_out.log; exit 1; }
+          tail -n 15 pgloader_out.log
+          echo "✅ pgloader finished"
+      - name: Mark Migration as Completed
+        if: steps.check_status.outputs.already_migrated == 'false'
+        run: touch "$FLAG_FILE"
+      - name: Deploy Upgraded Stack
+        run: |
+          echo "🚀 Launching upgraded Mattermost stack..."
+          docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
+      - name: Run Health Checks & Verify Data
+        run: |
+          echo "🧪 Waiting for Mattermost API..."
+          ok=0
+          for i in $(seq 1 36); do
+            if curl -fsS http://localhost:8065/api/v4/system/ping; then ok=1; break; fi
+            sleep 5
+          done
+          if [ "$ok" != "1" ]; then
+            echo "❌ Health check failed. Logs:"
+            docker compose -f "$COMPOSE_FILE" logs --tail=100
+            exit 1
+          fi
+          echo
+          POSTS=$(docker exec mattermost-postgres psql -U mmuser -d mattermost -tAc "select count(*) from posts")
+          echo "📨 Posts in PostgreSQL: $POSTS"
+          [ "$POSTS" -gt 0 ] || { echo "❌ No posts found - data lost!"; exit 1; }
+          docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+          echo "✅ Mattermost upgraded successfully and running on Postgres!"
