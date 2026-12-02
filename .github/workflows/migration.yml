@@ -4,6 +4,7 @@ on:
   push:
     branches: ["migration"]
   workflow_dispatch:
+
 env:
   COMPOSE_FILE: docker-compose.prod.yml
 
@@ -16,6 +17,19 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Use Git Bash for bash steps
+        shell: powershell
+        run: |
+          $git = Get-Command git.exe -ErrorAction SilentlyContinue
+          $gitBin = if ($git) { Join-Path (Split-Path (Split-Path $git.Source -Parent) -Parent) 'bin' } else { Join-Path $env:ProgramFiles 'Git\bin' }
+          if (Test-Path (Join-Path $gitBin 'bash.exe')) {
+            Write-Host "Using Git Bash from $gitBin"
+            $gitBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          } else {
+            Write-Host "::error title=Git Bash not found::Git Bash is required for this workflow."
+            exit 1
+          }
 
       - name: Check Migration Status
         id: check_status
