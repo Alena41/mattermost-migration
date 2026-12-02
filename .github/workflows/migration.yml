@@ -17,7 +17,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
       - name: Use Git Bash for bash steps
         shell: powershell
         run: |
@@ -30,7 +29,6 @@ jobs:
             Write-Host "::error title=Git Bash not found::Git Bash is required for this workflow."
             exit 1
           }
-
       - name: Check Migration Status
         id: check_status
         shell: bash
@@ -43,7 +41,6 @@ jobs:
             echo "⚠️ Migration required."
             echo "already_migrated=false" >> "$GITHUB_OUTPUT"
           fi
-
       - name: Backup Legacy MySQL
         if: steps.check_status.outputs.already_migrated == 'false'
         shell: bash
@@ -51,6 +48,7 @@ jobs:
           mkdir -p "$HOME/mattermost_backups"
           BACKUP="$HOME/mattermost_backups/mattermost_mysql_backup_${{ github.run_id }}.sql"
           if docker ps --format '{{.Names}}' | grep -qx "mattermost-mysql"; then
+            # Пароль передается напрямую из секрета, без промежуточной переменной
             docker exec mattermost-mysql \
               mysqldump -u root -p"${{ secrets.MYSQL_ROOT_PASSWORD }}" --single-transaction mattermost > "$BACKUP"
             echo "✅ Backup saved: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
@@ -58,45 +56,44 @@ jobs:
             echo "❌ Legacy MySQL container is not running!"
             exit 1
           fi
-
-      - name: Stop legacy Mattermost app (freeze writes)
+      - name: Stop legacy Mattermost app
         if: steps.check_status.outputs.already_migrated == 'false'
         shell: bash
         run: docker stop mattermost || true
-
       - name: Start Target PostgreSQL
         if: steps.check_status.outputs.already_migrated == 'false'
         shell: bash
-        run: docker compose -f "$COMPOSE_FILE" up -d --wait db-postgres
-
+        run: |
+          # В вашем docker-compose.prod.yml сервис должен называться db-postgres
+          docker compose -f "$COMPOSE_FILE" up -d --wait db-postgres
+          echo "✅ PostgreSQL is up and healthy."
       - name: Run pgloader (With Schema Drop for Idempotency)
         if: steps.check_status.outputs.already_migrated == 'false'
         shell: bash
         run: |
           echo "🔄 Migrating MySQL -> PostgreSQL..."
+          # Команды для очистки схемы перед загрузкой (обеспечивает идемпотентность)
+          BEFORE_SQL="DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"
           docker run --rm --network=mattermost_network \
-            -v "$GITHUB_WORKSPACE/pgloader:/sql:ro" \
             mattermost/mattermost-pgloader:latest pgloader \
             --with "include drop" \
-            --before /sql/before.sql \
-            --after /sql/after.sql \
+            --before "$${BEFORE_SQL}" \
             "mysql://root:${MYSQL_ROOT_PASSWORD}@mattermost-mysql/mattermost" \
             "postgresql://mmuser:${POSTGRES_PASSWORD}@mattermost-postgres/mattermost" \
             > pgloader_out.log 2>&1 || { echo "❌ pgloader failed. Last log lines:"; tail -n 60 pgloader_out.log; exit 1; }
           tail -n 15 pgloader_out.log
-          echo "✅ pgloader finished"
-
+          echo "✅ pgloader finished successfully."
       - name: Mark Migration as Completed
         if: steps.check_status.outputs.already_migrated == 'false'
         shell: bash
         run: touch "$FLAG_FILE"
-
       - name: Deploy Upgraded Stack
         shell: bash
         run: |
           echo "🚀 Launching upgraded Mattermost stack..."
           docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
-
+          echo "✅ Stack deployed. Waiting for Mattermost to start..."
+          sleep 30
       - name: Run Health Checks & Verify Data
         shell: bash
         run: |
@@ -111,7 +108,9 @@ jobs:
             docker compose -f "$COMPOSE_FILE" logs --tail=100
             exit 1
           fi
-          echo
+          echo ""
+          echo "🔍 Verifying data integrity..."
+          # Проверяем, что в PostgreSQL есть посты (значит, данные не потеряны)
           POSTS=$(docker exec mattermost-postgres psql -U mmuser -d mattermost -tAc "select count(*) from posts")
           echo "📨 Posts in PostgreSQL: $POSTS"
           [ "$POSTS" -gt 0 ] || { echo "❌ No posts found - data lost!"; exit 1; }
