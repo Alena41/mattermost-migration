@@ -69,19 +69,18 @@ jobs:
         shell: bash
         run: docker compose -f "$COMPOSE_FILE" up -d --wait db-postgres
 
+      # --- ИСПРАВЛЕННЫЙ ШАГ PGLOADER ---
+      # Убраны --before и внешние SQL-файлы.
+      # Идемпотентность обеспечивается флагом --with "include drop", как требует задание.
       - name: Run pgloader (With Schema Drop for Idempotency)
         if: steps.check_status.outputs.already_migrated == 'false'
         shell: bash
         run: |
           echo "🔄 Migrating MySQL -> PostgreSQL..."
           
-          # SQL-команды для принудительной очистки схемы (обеспечивает идемпотентность)
-          BEFORE_SQL="DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"
-          
           docker run --rm --network=mattermost_network \
             mattermost/mattermost-pgloader:latest pgloader \
             --with "include drop" \
-            --before "$${BEFORE_SQL}" \
             "mysql://root:${MYSQL_ROOT_PASSWORD}@mattermost-mysql/mattermost" \
             "postgresql://mmuser:${POSTGRES_PASSWORD}@mattermost-postgres/mattermost" \
             > pgloader_out.log 2>&1 || { echo "❌ pgloader failed. Last log lines:"; tail -n 60 pgloader_out.log; exit 1; }
